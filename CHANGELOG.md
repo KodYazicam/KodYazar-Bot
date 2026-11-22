@@ -73,6 +73,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Logger: a registered secret value is now also redacted when it appears as an
+  object key, not only as a value or inside a message, so the bot token cannot
+  leak through a context map keyed by it (#39).
 - Database schema guard (#35): `openDatabase()` now validates every row in
   `schema_migrations` against the migrations compiled into the build before
   applying anything. A database from a newer build, an unknown version, or a
