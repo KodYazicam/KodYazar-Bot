@@ -127,3 +127,5 @@ All notable changes to this project are documented here. The format follows
   raising `RangeError`, and function-valued properties (including an own
   `toJSON`) are treated as non-data, so a callable `toJSON` can no longer return
   an unredacted secret or throw after the redaction pass.
+  file. The `npm` ecosystem was commented out until #1 added `package.json`, then
+  re-enabled together with the manifest in #8 (see Added).
