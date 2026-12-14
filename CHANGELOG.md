@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Docker health check (#31): the shipped image no longer probes
+  `http://127.0.0.1:0/healthz` when `PORT=0` is set. `src/docker-healthcheck.ts`
+  parses `PORT` with the same decimal rules as `parseConfig()`, rejects
+  `0`/non-decimal/out-of-range values with a clear message instead of starting a
+  probe against port 0, and is covered by `tests/docker-healthcheck.test.ts`.
+  README, `.env.example`, and `docs/OPERATIONS.md` now scope `PORT=0` to
+  bare-metal runs and state that the image needs a fixed port.
+
 ### Added
 
 - SQLite storage spine (#18): `src/db.ts` opens `DATA_DIR/kodyazar.sqlite`,
@@ -45,9 +55,36 @@ All notable changes to this project are documented here. The format follows
   `node --test "tests/**/*.test.mjs"` on every push and pull request to `main`.
 - `tests/dependabot-config.test.mjs`, which fails when an active Dependabot
   ecosystem has no manifest.
+- Code scanning (#29): `.github/workflows/codeql.yml` runs CodeQL for
+  `javascript-typescript` on every push and pull request to `main` and on a
+  weekly schedule, with least-privilege permissions and the ecosystem's
+  `Analyze (javascript-typescript)` check name. It is the first code scanning in
+  this repo, and `tests/code-scanning.test.mjs` fails `repo-hygiene` if the
+  workflow, its triggers, language, or pinned action major regress.
+
+### Changed
+
+- Discord runtime (#26): `src/index.ts` now builds a `discord.js` client with
+  only the `Guilds` intent and dispatches through `createSparkBot()` from the
+  pinned `sparkcord` SDK. `/ping` became a `CommandDefinition` default export,
+  the catalogue is registered when the client is ready, and the temporary
+  adapter's unit tests were replaced by a dispatch regression test that fails
+  when the command module or its default export breaks.
 
 ### Fixed
 
+- Logger: a registered secret value is now also redacted when it appears as an
+  object key, not only as a value or inside a message, so the bot token cannot
+  leak through a context map keyed by it (#39).
+- Database schema guard (#35): `openDatabase()` now validates every row in
+  `schema_migrations` against the migrations compiled into the build before
+  applying anything. A database from a newer build, an unknown version, or a
+  renamed applied migration is refused with an actionable error instead of
+  being opened against the wrong schema, and the SQLite handle is closed on
+  that failure path.
+- Health probe: `HEAD /healthz` now returns the same headers as `GET` without a
+  body, and `405` responses advertise `Allow: GET, HEAD` as required by HTTP
+  (#37).
 - Docker Compose port mapping (#31 follow-up): the stack now publishes the same
   `PORT` it passes to the container (`${PORT:-3000}` on both sides) instead of a
   hardcoded `3000:3000`, so a fixed non-default `PORT` in `.env` is reachable
@@ -64,3 +101,8 @@ All notable changes to this project are documented here. The format follows
 - Scheduled Dependabot runs no longer fail on `main` with
   `dependency_file_not_found`: the `github-actions` ecosystem now has a workflow
   file, and the `npm` ecosystem is commented out until #1 adds `package.json`.
+- Logger serialisation no longer throws or bypasses redaction on special context
+  values (#44): an invalid `Date` is emitted as `"Invalid Date"` instead of
+  raising `RangeError`, and function-valued properties (including an own
+  `toJSON`) are treated as non-data, so a callable `toJSON` can no longer return
+  an unredacted secret or throw after the redaction pass.
