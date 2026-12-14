@@ -8,6 +8,14 @@ export const API_BASE = 'https://discord.com/api/v10';
 export const GUILDS_INTENT = 1;
 const RECONNECT_CAP_MS = 30000;
 const MAX_INITIAL_ATTEMPTS = 5;
+/** Shown only to the invoking user when a command handler throws. */
+export const COMMAND_ERROR_MESSAGE = 'Something went wrong. Please try again.';
+/**
+ * Discord sends HELLO immediately after the socket opens. A connection that
+ * stays silent past this bound is treated like a failed connect so a half-open
+ * handshake cannot leave `start()` pending with no retry scheduled.
+ */
+export const HANDSHAKE_TIMEOUT_MS = 15000;
 /**
  * Close codes Discord documents as terminal: the same IDENTIFY can never succeed,
  * so retrying only burns the daily identify budget and hides the misconfiguration.
@@ -64,11 +72,14 @@ export class DiscordClient {
   private socket: GatewaySocket | null = null;
   private hb: (() => void) | null = null;
   private rc: (() => void) | null = null;
+  private hs: (() => void) | null = null;
   private seq: number | null = null;
   private acked = true;
   private sentAt: number | null = null;
   private ackAt: number | null = null;
   private ready = false;
+  /** Whether the connection that is open now has reached READY. */
+  private sessionReady = false;
   private stopped = false;
   private attempt = 0;
   private pending: Promise<void> | null = null;
@@ -110,12 +121,19 @@ export class DiscordClient {
   }
   stop(): void {
     this.stopped = true;
-    this.hb?.(); this.rc?.();
-    this.hb = this.rc = null;
+    this.hb?.(); this.rc?.(); this.hs?.();
+    this.hb = this.rc = this.hs = null;
     const socket = this.socket;
+    const reject = this.reject;
     this.socket = null;
+    this.ready = false;
+    this.pending = this.resolve = this.reject = null;
+    // A start() that never reached READY must settle instead of leaving its
+    // caller waiting forever. After READY this is null, so a normal stop is
+    // still silent.
+    reject?.(new Error('client stopped before it became ready'));
     socket?.close(1000, 'client stopped');
-    this.ready = false; this.pending = this.resolve = this.reject = null;
+    this.sessionReady = false;
   }
   private open(): void {
     let socket: GatewaySocket;
@@ -125,16 +143,31 @@ export class DiscordClient {
       this.fail(error instanceof Error ? error : new Error('gateway connection failed'));
       return;
     }
+    this.hs?.();
     this.socket = socket;
+    this.sessionReady = false;
     socket.addEventListener('message', (event) => this.onMessage(event));
     socket.addEventListener('close', (event) => this.onClose(event?.code));
+    this.hs = this.schedule(() => {
+      this.hs = null;
+      if (this.sessionReady) return;
+      this.log('warn', 'gateway handshake timed out', { timeout_ms: HANDSHAKE_TIMEOUT_MS });
+      this.socket?.close(4000, 'handshake timeout');
+    }, HANDSHAKE_TIMEOUT_MS);
   }
   private onMessage(event: GatewayFrame): void {
     if (typeof event.data !== 'string') return;
-    let payload: Payload;
+    let parsed: unknown;
     try {
-      payload = JSON.parse(event.data) as Payload;
+      parsed = JSON.parse(event.data);
     } catch { return this.log('warn', 'ignored malformed gateway frame'); }
+    // JSON.parse also accepts `null`, primitives, and arrays. Property access on
+    // a non-object (notably null) would throw out of this socket listener and
+    // take the process down, so only well-formed object frames are dispatched.
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return this.log('warn', 'ignored malformed gateway frame');
+    }
+    const payload = parsed as Payload;
     if (typeof payload.s === 'number') this.seq = payload.s;
     if (payload.op === 10) this.onHello(payload.d);
     else if (payload.op === 11) {
@@ -176,10 +209,18 @@ export class DiscordClient {
   private onDispatch(type: string | undefined, data: unknown): void {
     if (type === 'READY') {
       this.ready = true;
+      this.sessionReady = true;
       this.attempt = 0;
+      this.hs?.(); this.hs = null;
       this.resolve?.(); this.resolve = this.reject = null;
     } else if (type === 'INTERACTION_CREATE') {
-      void this.onInteraction(data as Interaction);
+      // `d` is untrusted frame data: a missing or non-object payload must not
+      // become an unhandled rejection inside the async handler.
+      if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+        void this.onInteraction(data as Interaction);
+      } else {
+        this.log('warn', 'ignored malformed interaction payload');
+      }
     }
   }
   private async onInteraction(interaction: Interaction): Promise<void> {
@@ -187,6 +228,7 @@ export class DiscordClient {
     const command = this.options.commands.find((item) => item.name === interaction.data?.name);
     if (!command) return;
     let content: string | undefined;
+    let ephemeral = false;
     try {
       await command.run({
         latencyMs: this.latencyMs,
@@ -197,22 +239,27 @@ export class DiscordClient {
       });
     } catch (error) {
       this.log('error', 'command threw', { error: error instanceof Error ? error.message : 'unknown' });
-      return;
+      // Discord requires an interaction callback within 3 seconds. Returning
+      // here would leave the user with "The application did not respond", so
+      // answer with a generic error that only the invoker can see.
+      content = COMMAND_ERROR_MESSAGE;
+      ephemeral = true;
     }
     if (content === undefined) return;
     try {
       const response = await this.fetchImpl(`${API_BASE}/interactions/${interaction.id}/${interaction.token}/callback`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 4, data: { content } }),
+        body: JSON.stringify({ type: 4, data: ephemeral ? { content, flags: 64 } : { content } }),
       });
       if (!response.ok) this.log('error', 'interaction callback failed', { status: response.status });
     } catch { this.log('error', 'interaction callback failed'); }
   }
   private onClose(code?: number): void {
-    this.hb?.();
-    this.hb = null;
+    this.hs?.(); this.hb?.();
+    this.hs = this.hb = null;
     this.socket = null;
+    this.sessionReady = false;
     if (this.stopped) return;
     if (code !== undefined) {
       const reason = FATAL_CLOSE_CODES.get(code);
@@ -232,9 +279,10 @@ export class DiscordClient {
   /** A terminal close: stop timers, settle a pending start(), and tell the runtime. */
   private stopFatal(code: number, reason: string): void {
     this.stopped = true;
-    this.hb?.(); this.rc?.();
-    this.hb = this.rc = null;
+    this.hb?.(); this.rc?.(); this.hs?.();
+    this.hb = this.rc = this.hs = null;
     this.ready = false;
+    this.sessionReady = false;
     const error = new Error(`gateway closed permanently: ${code} (${reason})`);
     this.log('error', error.message);
     this.reject?.(error);
@@ -243,6 +291,8 @@ export class DiscordClient {
   }
   private fail(error: Error): void {
     this.stopped = true;
+    this.hs?.(); this.hs = null;
+    this.sessionReady = false;
     this.log('error', error.message);
     this.reject?.(error);
     this.reject = this.resolve = this.pending = null;
