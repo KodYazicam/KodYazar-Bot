@@ -39,6 +39,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Localized `/ping` (#48): `src/i18n.ts` resolves the invoking user's Discord
+  locale (`tr` or `en`) and then the guild locale, falling back to English.
+  Only the uptime label changes; latency and uptime formatting are unchanged,
+  and localization adds no dependency or network call. The command still
+  registers one English name and description.
 - Online SQLite backups (#61): `src/backup.ts` adds `snapshotDatabase()`, which
   uses a bound `VACUUM INTO` to write a consistent copy of a live WAL database
   without overwriting an existing file and with mode `0600`.
