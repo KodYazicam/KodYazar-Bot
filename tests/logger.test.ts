@@ -57,6 +57,32 @@ test('leaves non-secret identifiers and short values intact', () => {
   assert.equal(parsed()[0]!.text, 'abc stays');
 });
 
+test('redacts credential key names that carry a qualifier', () => {
+  const { logger, parsed } = capture();
+  logger.log('info', 'credentials', {
+    secret_key: 'first',
+    secretKey: 'second',
+    passwordHash: 'third',
+    tokenValue: 'fourth',
+    signingKey: 'fifth',
+    encryptionKey: 'sixth',
+    auth: 'Bearer seventh',
+    tokens: ['eighth'],
+    author: 'Ada Lovelace',
+    tokenizer: 'not a credential',
+  });
+  const line = parsed()[0]!;
+  for (const key of [
+    'secret_key', 'secretKey', 'passwordHash', 'tokenValue',
+    'signingKey', 'encryptionKey', 'auth',
+  ]) {
+    assert.equal(line[key], REDACTED, `${key} must be redacted`);
+  }
+  assert.equal(line.tokens, REDACTED);
+  assert.equal(line.author, 'Ada Lovelace');
+  assert.equal(line.tokenizer, 'not a credential');
+});
+
 test('child loggers merge context without leaking into the parent', () => {
   const { logger, parsed } = capture({ context: { service: 'kodyazar-bot' } });
   const child = logger.child({ requestId: 'r1' });
@@ -89,11 +115,83 @@ test('never throws on circular context', () => {
   assert.equal(JSON.stringify(line).includes('[Circular]'), true);
 });
 
+test('a throwing getter in the context cannot abort the log line', () => {
+  const { logger, lines, parsed } = capture({ secrets: [SECRET] });
+  const context: Record<string, unknown> = {};
+  Object.defineProperty(context, 'boom', {
+    enumerable: true,
+    get() { throw new Error(`getter exploded with ${SECRET}`); },
+  });
+  assert.doesNotThrow(() => logger.log('info', 'hostile context', context));
+  assert.equal(lines.length, 1);
+  assert.equal(parsed()[0]!.msg, 'hostile context');
+  assert.equal(parsed()[0]!.context, '[Unserialisable]');
+  assert.equal(parsed()[0]!.context_error, `getter exploded with ${REDACTED}`);
+  assert.equal(lines[0]!.includes(SECRET), false);
+});
+
+test('a throwing getter nested in the context cannot abort the log line', () => {
+  const { logger, lines, parsed } = capture();
+  const payload: Record<string, unknown> = {};
+  Object.defineProperty(payload, 'boom', {
+    enumerable: true,
+    get() { throw new Error('nested getter'); },
+  });
+  assert.doesNotThrow(() => logger.log('info', 'nested context', { payload }));
+  assert.equal(lines.length, 1);
+  assert.equal(parsed()[0]!.context, '[Unserialisable]');
+  assert.equal(parsed()[0]!.context_error, 'nested getter');
+});
+
+test('a Proxy whose ownKeys trap throws cannot abort the log line', () => {
+  const { logger, lines, parsed } = capture();
+  const hostile = new Proxy({}, {
+    ownKeys() { throw new Error('ownKeys trap'); },
+  });
+  assert.doesNotThrow(() => logger.log('info', 'proxy context', { hostile }));
+  assert.equal(lines.length, 1);
+  assert.equal(parsed()[0]!.context, '[Unserialisable]');
+  assert.equal(parsed()[0]!.context_error, 'ownKeys trap');
+});
+
 test('keeps a newline in the message on a single physical line', () => {
   const { logger, lines, parsed } = capture();
   logger.log('warn', 'first\nsecond');
   assert.equal(lines.length, 1);
   assert.equal(parsed()[0]!.msg, 'first\nsecond');
+});
+
+test('serialises a valid Date as an ISO-8601 string', () => {
+  const { logger, parsed } = capture();
+  logger.log('info', 'timestamp', { at: new Date(NOW) });
+  assert.equal(parsed()[0]!.at, '2023-11-14T22:13:20.000Z');
+});
+
+test('serialises an invalid Date instead of throwing', () => {
+  const { logger, lines, parsed } = capture();
+  assert.doesNotThrow(() => logger.log('info', 'bad timestamp', { at: new Date(Number.NaN) }));
+  assert.equal(parsed()[0]!.at, 'Invalid Date');
+  assert.equal(lines.length, 1);
+});
+
+test('does not call a context toJSON that returns a registered secret', () => {
+  const { logger, lines, parsed } = capture({ secrets: [SECRET] });
+  logger.log('info', 'custom payload', { payload: { toJSON: () => ({ leaked: SECRET }) } });
+  assert.equal(lines[0]!.includes(SECRET), false);
+  assert.deepEqual(parsed()[0]!.payload, {});
+});
+
+test('does not call a throwing context toJSON', () => {
+  const { logger, parsed } = capture();
+  const payload = { toJSON: () => { throw new Error('boom'); } };
+  assert.doesNotThrow(() => logger.log('info', 'custom payload', { payload }));
+  assert.equal(parsed()[0]!.msg, 'custom payload');
+});
+
+test('keeps an invalid injected clock from throwing', () => {
+  const { logger, parsed } = capture({ now: () => new Date(Number.NaN) });
+  assert.doesNotThrow(() => logger.log('info', 'clock'));
+  assert.equal(parsed()[0]!.ts, 'Invalid Date');
 });
 
 test('logs a __proto__ key as data without changing the output prototype', () => {
@@ -104,4 +202,15 @@ test('logs a __proto__ key as data without changing the output prototype', () =>
   assert.deepEqual(parsed()[0]!['__proto__'], { polluted: true });
   assert.equal(lines[0]!.includes('"__proto__"'), true);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test('redacts a registered secret that appears as an object key', () => {
+  const { logger, lines, parsed } = capture({ secrets: [SECRET] });
+  logger.log('info', 'header map', {
+    [SECRET]: 'top-level',
+    headers: { [SECRET]: 'value', accept: 'application/json' },
+  });
+  assert.equal(lines[0]!.includes(SECRET), false);
+  assert.equal(parsed()[0]![REDACTED], 'top-level');
+  assert.deepEqual(parsed()[0]!.headers, { [REDACTED]: 'value', accept: 'application/json' });
 });
