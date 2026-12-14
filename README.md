@@ -2,32 +2,41 @@
 
 All-in-one Discord server bot: announcements, backups, auto/reaction roles, temp voice, moderation, staff tracking, logging. Local-first, SQLite, TR/EN.
 
-> **Status:** pre-release. The runnable scaffold is tracked in
-> [#1](https://github.com/KodYazicam/KodYazar-Bot/issues/1); the runtime spine
-> is [#8](https://github.com/KodYazicam/KodYazar-Bot/issues/8), the Discord
-> connection plus `/ping` is [#12](https://github.com/KodYazicam/KodYazar-Bot/issues/12),
-> and the redacting logger is [#16](https://github.com/KodYazicam/KodYazar-Bot/issues/16).
+> **Status:** pre-release. The runnable runtime — config validation, JSON
+> logging, `GET /healthz`, SQLite storage, `/ping`, and the Docker/compose
+> deploy — is merged; the umbrella tracker is
+> [#1](https://github.com/KodYazicam/KodYazar-Bot/issues/1). See
+> [ROADMAP.md](./ROADMAP.md) for what is next.
 
 ## Quick start
 
 Requires Node.js 22.13 or newer (the bot uses the built-in `node:sqlite`
 module) and `git` (the pinned `sparkcord` dependency is installed from a
 commit). Run `npm ci`, copy `.env.example` to `.env`, fill `TOKEN`
-and `CLIENT_ID`, then `npm run build && npm start`. On startup the bot registers
-`/ping`, opens the gateway with the `GUILDS` intent only (no privileged intents),
-and replies with heartbeat latency and process uptime; set `GUILD_ID` while
+and `CLIENT_ID`, then `npm run build && npm start`. On startup `sparkcord` loads
+the commands in `src/commands/` and registers `/ping`, opens the gateway with the
+`GUILDS` intent only (no privileged intents), and replies with gateway latency
+and process uptime. The reply uses the invoking user's Discord locale when it is
+Turkish (`tr`) or English (`en`), falls back to the guild locale, and finally to
+English; localization adds no dependency and makes no network call. Set
+`GUILD_ID` while
 developing so the command appears immediately. The health server listens on
-`PORT` (default 3000 when unset or empty; `0` picks an ephemeral port) and
-`/healthz` returns
-`{"status":"ok","uptime":<seconds>,"version":"<version>"}`; other paths return
-404 and unsupported methods 405. `npm test` builds and runs the `node --test`
+`PORT` (default 3000 when unset or empty; `0` picks an ephemeral port on
+bare-metal runs only — the Docker image needs a fixed port) and
+`/healthz` answers `GET` and `HEAD` with
+`{"status":"ok","uptime":<seconds>,"version":"<version>"}`; `HEAD` omits the
+body. Other paths return 404, and other methods return 405 with
+`Allow: GET, HEAD`. `npm test` builds and runs the `node --test`
 suite without a token or network. The token is never printed: the startup summary
 masks it and validation errors name the variable only.
 
 ## Run with Docker
 
 The image is multi-stage and runs as the unprivileged `bot` user; `tini` is PID 1
-so SIGTERM reaches the bot, and the image health check calls `/healthz`.
+so SIGTERM reaches the bot, and the image health check calls `/healthz`. The
+image needs a fixed `PORT` (default 3000): `PORT=0` is rejected by the health
+check because a published container port cannot follow an ephemeral one, so use
+an ephemeral port only for bare-metal runs.
 
 ```bash
 cp .env.example .env    # fill TOKEN and CLIENT_ID
@@ -47,6 +56,10 @@ docker compose logs --follow bot
 docker compose down        # add --volumes to delete the persisted data
 ```
 
+The compose stack publishes the same `PORT` it passes to the container (default
+3000), so a fixed non-default `PORT` in `.env` stays reachable. If you use
+`docker run` with a different `PORT`, publish that same port explicitly.
+
 `.env` never enters the image (`.dockerignore` excludes it); pass secrets with
 `--env-file` or your orchestrator's secret store. CI builds the image, proves it
 runs as `bot`, and waits for the container health check to report `healthy`.
@@ -61,15 +74,19 @@ forward-only; the schema version is logged once as `schema_version` in the
 
 SQLite runs in WAL mode, so while the bot is running you will also see
 `kodyazar.sqlite-wal` and `kodyazar.sqlite-shm` next to the database; treat all
-three files as one unit. Do not copy a live database with `cp`: take a
-consistent snapshot with the SQLite backup API (or
-`VACUUM INTO '<backup-file>'`). Never store Discord tokens in this database —
-bot tokens belong in the environment.
+three files as one unit. Do not copy a live database with `cp`: use the snapshot
+command in [docs/BACKUP.md](./docs/BACKUP.md), which writes a consistent copy
+while the bot is running. Never store Discord tokens in this database — bot
+tokens belong in the environment.
 
 `src/db.ts` exposes `openDatabase()` (open + migrate) and
 `openGuildSettingsStore()` (per-guild key/value settings with bound
 parameters). New tables arrive as numbered migrations in that file; a failed
-migration rolls back instead of leaving a half-applied schema. Use
+migration rolls back instead of leaving a half-applied schema. Before applying
+anything, `openDatabase()` also compares every row in `schema_migrations` with
+the migrations compiled into this build: a database written by a newer build,
+an unknown version, or a renamed applied migration is refused with an error
+instead of being opened against the wrong schema. Use
 `npm run settings:export` to review or move per-guild configuration as a
 deterministic JSON file, and `npm run settings:import` to merge it back; try
 `--dry-run` first. See
@@ -98,17 +115,15 @@ the boot path.
 For self-hosting, see the [operator runbook](./docs/OPERATIONS.md): configuration
 reference, source and Docker deploys, health semantics, log redaction, graceful
 shutdown, upgrade/rollback, token rotation, and a troubleshooting table.
-## Gateway close codes
+## Gateway lifecycle
 
-Transient closes (`1006`, `4003`, `4008`, heartbeat ACK timeouts) are retried with
-exponential backoff capped at 30 seconds. Discord's terminal close codes — `4004`
-(authentication failed), `4010` (invalid shard), `4011` (sharding required),
-`4012` (invalid API version), `4013` (invalid intent(s)) and `4014` (disallowed
-intent(s)) — are not retried: the client logs one `gateway closed permanently`
-line, stops the `/healthz` server, and exits non-zero so the supervisor restarts
-or alerts instead of the container reporting healthy while the bot is offline.
-When that happens, check `TOKEN`, the bot intents enabled for the application,
-and that the gateway API version is still supported.
+`discord.js` owns the socket and its reconnect backoff. Terminal failures — an
+invalid token, disabled intents, or an unsupported API version — reject
+`client.login()` or surface as a client `error` event; the bot logs one
+`discord gateway failed` line, stops `/healthz`, and exits non-zero so the
+supervisor restarts or alerts instead of the container reporting healthy while
+the bot is offline. When that happens, check `TOKEN`, the bot intents enabled
+for the application, and that the gateway API version is still supported.
 
 ## Contributing and security
 
