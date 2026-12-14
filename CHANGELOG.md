@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Docker Compose port mapping (#31 follow-up): the stack now publishes the same
+  `PORT` it passes to the container (`${PORT:-3000}` on both sides) instead of a
+  hardcoded `3000:3000`, so a fixed non-default `PORT` in `.env` is reachable
+  from the host. `tests/compose-port.test.mjs` keeps the mapping and container
+  value in sync; `PORT=0` remains unsupported in compose.
+- Configuration: an empty `LOG_LEVEL` now falls back to the documented `info`
+  default instead of failing startup, matching how empty `PORT` and `DATA_DIR`
+  are handled. Unknown non-empty levels are still rejected.
+- Storage: a `guild_settings` value containing a NUL character is rejected
+  instead of being written as its prefix. SQLite's TEXT path stops at the first
+  NUL, so the store previously accepted a write that could never round-trip; a
+  rejected write leaves the existing value untouched.
+- Explicit `DiscordClient.stop()` now rejects a `start()` that has not reached
+  `READY` instead of leaving its promise pending forever (#59). Stopping after a
+  successful start stays silent.
+- Version reporting: `GET /healthz` and the `kodyazar-bot ready` line read
+  `version` from the shipped `package.json` instead of relying on
+  `npm_package_version`, which is unset in the Docker image and in the
+  documented systemd unit. A version bump no longer leaves monitoring on the
+  previous release; a missing or malformed manifest reports `unknown` instead of
+  failing to boot.
 - Docker health check (#31): the shipped image no longer probes
   `http://127.0.0.1:0/healthz` when `PORT=0` is set. `src/docker-healthcheck.ts`
   parses `PORT` with the same decimal rules as `parseConfig()`, rejects
