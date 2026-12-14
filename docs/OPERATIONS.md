@@ -5,15 +5,15 @@ covers the runtime that exists today: config validation, JSON logs, `GET
 /healthz`, one slash command (`/ping`), and the Docker image. The code lives in
 `src/index.ts` (boot and lifecycle), `src/health.ts` (probe), `src/config.ts`
 (environment validation), `src/db.ts` (SQLite storage and migrations), and
-`src/client.ts` (gateway adapter).
+`src/commands/` (the slash catalogue `sparkcord` loads at boot).
 
 For local development and the project overview, read [README.md](../README.md)
 first. This page is about running the bot for other people.
 
 ## Prerequisites
 
-- **Node.js 22.13 or newer.** The gateway adapter uses the built-in `WebSocket`
-  and storage uses the built-in `node:sqlite` module, which 22.13 made available
+- **Node.js 22.13 or newer.** `discord.js` uses the built-in `WebSocket` and
+  storage uses the built-in `node:sqlite` module, which 22.13 made available
   without a flag; older runtimes fail at import or with `WebSocket is unavailable`.
 - **A Discord application with a bot user.** Copy the bot token and the
   application (client) ID from the Developer Portal.
@@ -38,7 +38,7 @@ All runtime configuration comes from environment variables. Start from
 | `CLIENT_ID` | — | **Required.** Application ID, a 17-20 digit snowflake, not the token. |
 | `GUILD_ID` | unset | Optional guild snowflake for instant command registration while developing. Unset means global commands. |
 | `LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, `error`. |
-| `PORT` | `3000` | Integer between 0 and 65535 for the health server. `0` picks an ephemeral port, which makes the container health check impractical. |
+| `PORT` | `3000` | Integer between 0 and 65535 for the health server. Bare-metal runs may use `0` for an ephemeral port; the Docker image and compose stack require a fixed port between 1 and 65535 because the health check cannot follow an ephemeral one. |
 | `DATA_DIR` | `./data` | Directory for the SQLite database `kodyazar.sqlite` and its `-wal`/`-shm` sidecars. Created on first boot; see [Storage and backups](#storage-and-backups). |
 
 Validation runs before anything else. A bad value stops the process with exit
@@ -67,9 +67,9 @@ Startup order:
 2. the health server listens on `PORT`;
 3. the log line `kodyazar-bot ready` is written with the config summary (token
    masked);
-4. the command catalogue is PUT to Discord (guild-scoped when `GUILD_ID` is
-   set, otherwise global);
-5. the gateway connects and logs `discord gateway connected`.
+4. the gateway connects and logs `discord gateway connected`;
+5. `sparkcord` registers the loaded catalogue (guild-scoped when `GUILD_ID` is
+   set, otherwise global) as soon as the client is ready.
 
 Global commands can take up to an hour to appear. Set `GUILD_ID` during rollout
 to make `/ping` available immediately in one guild.
@@ -108,7 +108,9 @@ docker compose down          # --volumes also deletes persisted data
 {"status":"ok","uptime":12.5,"version":"0.1.0"}
 ```
 
-Any other path returns `404`; any method other than `GET` returns `405`. The
+`HEAD /healthz` returns the same headers with no body, so HEAD-based probes can
+check liveness without downloading the payload. Any other path returns `404`;
+any method other than `GET` or `HEAD` returns `405` with `Allow: GET, HEAD`. The
 payload contains no guild data and no secrets.
 
 **This is a liveness signal, not a readiness signal.** It does not prove that
@@ -200,7 +202,12 @@ first error line (it names the variable or module) before rolling back.
 Rollback is the same procedure with the previous commit or image tag. Copy
 `DATA_DIR` before an upgrade and restore it before starting the older build,
 because schema migrations are forward-only and a newer database may use a
-schema the old binary does not understand. See
+schema the old binary does not understand. The bot enforces this at startup: if
+`schema_migrations` records a version newer than the binary supports, an
+unknown version, or a renamed applied migration, it logs `storage failed to
+open` and exits non-zero instead of running. Restore the pre-upgrade snapshot
+or start the newer build; never edit or delete rows in `schema_migrations` to
+force startup. Treat applied migration names as immutable. See
 [Storage and backups](#storage-and-backups).
 
 ## Token rotation
