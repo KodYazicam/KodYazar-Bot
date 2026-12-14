@@ -45,6 +45,12 @@ All notable changes to this project are documented here. The format follows
   `--out`, and repeatable `--guild` options. Exports are deterministic, refuse
   to overwrite an existing file, and use mode `0600`; `GuildSettingsStore` gains
   `guildIds()` so the command can enumerate guilds without a schema change.
+- Portable settings import (#69): `npm run settings:import` reads a v1 document
+  from `--in` or stdin, validates the whole document before any write, merges
+  values, overwrites keys present in the file, never deletes a key, and supports
+  `--dry-run` against a read-only connection. `GuildSettingsStore.setMany()`
+  validates every entry and upserts one guild in a transaction. A NUL or a value
+  over 64 KiB is rejected without echoing the value.
   Import is the next slice (#69).
 - Localized `/ping` (#48): `src/i18n.ts` resolves the invoking user's Discord
   locale (`tr` or `en`) and then the guild locale, falling back to English.

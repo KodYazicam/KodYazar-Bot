@@ -19,9 +19,9 @@ real problems. Open an issue before starting a large change.
 - TR/EN strings from the first command, with English fallback (`/ping` in
   [#48](https://github.com/KodYazicam/KodYazar-Bot/issues/48)); later commands
   extend the same catalog.
-- SQLite migrations and per-guild settings (storage spine, #18), with a portable
-  export path for per-guild configuration, a documented backup format that never
-  stores tokens, and an import path as the next step (#69).
+- SQLite migrations and per-guild settings (storage spine, #18), with portable
+  export and merge-only import paths for per-guild configuration (#68, #69), and
+  a documented backup format that never stores tokens.
 
 ## Later
 
