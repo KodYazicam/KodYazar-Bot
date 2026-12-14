@@ -86,9 +86,11 @@ migration rolls back instead of leaving a half-applied schema. Before applying
 anything, `openDatabase()` also compares every row in `schema_migrations` with
 the migrations compiled into this build: a database written by a newer build,
 an unknown version, or a renamed applied migration is refused with an error
-instead of being opened against the wrong schema. A portable export/import
-format for settings is tracked as follow-up work in
-[ROADMAP.md](./ROADMAP.md).
+instead of being opened against the wrong schema. Use
+`npm run settings:export` to review or move per-guild configuration as a
+deterministic JSON file, and `npm run settings:import` to merge it back; try
+`--dry-run` first. See
+[Storage and backups](./docs/OPERATIONS.md#storage-and-backups).
 
 ## Logging
 

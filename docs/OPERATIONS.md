@@ -274,6 +274,51 @@ a consistent snapshot while it runs with the SQLite backup API or
 `VACUUM INTO '<backup-file>'`. Never copy a live database with `cp` and never
 store a Discord token in it.
 
+### Portable settings export
+
+A snapshot is the right tool for a full restore. To review or move the per-guild
+settings, use the portable JSON export instead. It needs no `TOKEN`; it reads
+`DATA_DIR/kodyazar.sqlite` unless `--database` is given, and requires
+`npm run build` first.
+
+```bash
+# Every guild, written to a new private file (mode 0600, never overwritten)
+npm run settings:export -- --out ./backups/settings.json
+
+# One or more guilds, or JSON on stdout when --out is omitted
+npm run settings:export -- --guild 123456789012345678 --out ./backups/one-guild.json
+```
+
+The document records `format`, `version`, `exported_at`, and a `guilds` object
+sorted by guild id. An export is read-only and refuses to overwrite an existing
+file. Treat it as sensitive configuration because it contains guild, channel,
+role, and user-provided values; keep it out of git and do not attach it to
+issues.
+
+### Portable settings import
+
+`npm run settings:import` merges a v1 document into an existing database. It
+validates the whole document before writing, overwrites only the keys present in
+the file, never deletes a key, and applies each guild in one transaction. The
+database must already exist; the command never creates or migrates one, and it
+needs no `TOKEN`.
+
+```bash
+# Validate and count without writing (the database is opened read-only)
+npm run settings:import -- --in ./backups/settings.json --dry-run
+
+# Merge the document; absent keys and guilds are left untouched
+npm run settings:import -- --in ./backups/settings.json
+
+# Read stdin when --in is omitted; the direct node call keeps npm's banner out
+node dist/src/settings-cli.js import < ./backups/settings.json
+```
+
+Take a snapshot before a real import. A malformed JSON document, an unsupported
+version, an invalid guild id/key/value, a NUL, or a value over 64 KiB fails
+before any write; the error names the position, not the value. There is no
+replace mode, so use a snapshot when a restore must also delete keys.
+
 For the Docker deployment, `DATA_DIR` is `/app/data` on the `bot-data` volume;
 the compose file and image already point there, so the volume is the backup
 unit. Restore by placing the snapshot back before starting the older or newer
