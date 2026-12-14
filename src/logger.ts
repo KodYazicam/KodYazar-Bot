@@ -14,10 +14,33 @@ const MIN_SECRET_LENGTH = 6;
 const LEVEL_WEIGHT: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 /** Matched against the key with separators stripped, e.g. `access_token` → `accesstoken`. */
 const SENSITIVE_SUFFIX = /(token|secret|password|passwd|apikey|privatekey|credential|authorization|cookie|session)$/;
+/**
+ * Credential words that keep their meaning after a qualifier, e.g. `secret_key`,
+ * `passwordHash`, or `tokenValue`. Matching whole words avoids redacting names
+ * such as `author` or `tokenizer`, which merely contain a credential word.
+ */
+const SENSITIVE_WORDS = new Set([
+  'auth', 'cookie', 'cookies', 'credential', 'credentials', 'encryption',
+  'passwd', 'password', 'passwords', 'secret', 'secrets', 'session',
+  'sessions', 'signing', 'token', 'tokens',
+]);
+
+/** Splits `secret_key`, `secretKey`, and `secret-key` into lower-case words. */
+function keyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^a-z0-9]+/i)
+    .map((word) => word.toLowerCase())
+    .filter(Boolean);
+}
 
 function isSensitiveKey(key: string): boolean {
-  const normalised = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
-  return normalised === 'jwt' || normalised === 'bearer' || SENSITIVE_SUFFIX.test(normalised);
+  const words = keyWords(key);
+  const normalised = words.join('');
+  return normalised === 'jwt'
+    || normalised === 'bearer'
+    || SENSITIVE_SUFFIX.test(normalised)
+    || words.some((word) => SENSITIVE_WORDS.has(word));
 }
 
 function redactText(text: string, secrets: readonly string[]): string {
@@ -36,12 +59,20 @@ function describeError(error: unknown, secrets: readonly string[]): string {
   }
 }
 
+/** An invalid Date must not turn a diagnostic log line into a thrown RangeError. */
+function toIsoTimestamp(value: Date): string {
+  return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+}
+
 function serialise(value: unknown, secrets: readonly string[], seen: WeakSet<object>, depth: number): unknown {
   if (typeof value === 'string') return redactText(value, secrets);
   if (typeof value === 'bigint') return value.toString();
+  // Functions are not JSON data. Copying one (notably an own `toJSON`) would let
+  // JSON.stringify call it after redaction, leaking its result or throwing.
+  if (typeof value === 'function') return undefined;
   if (value === null || typeof value !== 'object') return value;
   if (depth > MAX_DEPTH) return TRUNCATED;
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return toIsoTimestamp(value);
   if (value instanceof Error) {
     return {
       name: value.name,
@@ -57,7 +88,15 @@ function serialise(value: unknown, secrets: readonly string[], seen: WeakSet<obj
     // replacing the result's prototype (which could hide fields or inject toJSON).
     const result = Object.create(null) as Record<string, unknown>;
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      result[key] = isSensitiveKey(key) ? REDACTED : serialise(item, secrets, seen, depth + 1);
+      // A registered secret can also arrive as a key (for example a map built
+      // from untrusted input), so redact the key itself and not only its value.
+      // A key that merely names a credential keeps its name and loses its value.
+      const redactedKey = redactText(key, secrets);
+      // When the key itself was a registered secret it is already hidden, and
+      // the credential-name heuristic no longer applies: the key was a value,
+      // not a name, so its value must not be swallowed as well.
+      const keyWasSecret = redactedKey !== key;
+      result[redactedKey] = !keyWasSecret && isSensitiveKey(key) ? REDACTED : serialise(item, secrets, seen, depth + 1);
     }
     return result;
   } finally {
@@ -109,7 +148,7 @@ class JsonLogger implements Logger {
     }
     const line = {
       ...merged,
-      ts: new Date(this.now()).toISOString(),
+      ts: toIsoTimestamp(new Date(this.now())),
       level,
       msg: redactText(message, this.secrets),
     };
