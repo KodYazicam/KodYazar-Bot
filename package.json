@@ -16,7 +16,7 @@
     "start": "node --env-file-if-exists=.env dist/src/index.js"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "typescript": "~7.0.2"
   },
   "dependencies": {
