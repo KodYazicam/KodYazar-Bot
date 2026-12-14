@@ -94,6 +94,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Logger: a context value that throws while being read (a getter, a Proxy trap,
+  or any other hostile object) no longer aborts the log line or escapes to the
+  caller. The message is still emitted, the unsafe context is replaced with
+  `[Unserialisable]`, and `context_error` names the cause after the same secret
+  redaction. This keeps the documented "logging never throws" guarantee.
 - Logger: a registered secret value is now also redacted when it appears as an
   object key, not only as a value or inside a message, so the bot token cannot
   leak through a context map keyed by it (#39).
