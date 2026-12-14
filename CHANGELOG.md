@@ -94,6 +94,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A command handler that throws now still acknowledges its interaction with an
+  ephemeral `Something went wrong. Please try again.` reply instead of leaving
+  the user with Discord's "The application did not respond" timeout (#33).
 - Logger: a context value that throws while being read (a getter, a Proxy trap,
   or any other hostile object) no longer aborts the log line or escapes to the
   caller. The message is still emitted, the unsafe context is replaced with
